@@ -12,6 +12,10 @@ tarpaulin-report.json
 key.txt
 server/target/
 
+# Private honeycomb checkout staged into the edge Docker build context
+# (edge/Dockerfile, edge/deploy.sh, infra/cloudbuild/edge.yaml) — never track
+.honeycomb/
+
 # Agent isolation worktrees (Claude Code) — never track
 .claude/worktrees/
 

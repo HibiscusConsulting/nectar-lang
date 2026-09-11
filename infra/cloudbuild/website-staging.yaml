@@ -1,0 +1,55 @@
+# buildnectar.com staging: the marketing site built exactly the way
+# website/cloudbuild.yaml builds production, deployed to the Cloud Run service
+# `buildnectar-staging` (us-central1) instead of `buildnectar-www`.
+#
+#   trigger buildnectar-staging-on-staging   push to `staging` → buildnectar-staging,
+#                                            no approval
+#
+# Production (`buildnectar-www`) stays on website/cloudbuild.yaml and its
+# trigger `buildnectar-www-on-main`; that file is deliberately untouched.
+#
+# Unlike production, this deploys with `--image` only, so the settings already
+# on the staging service (max 3 instances, public access) are kept, and the
+# deployer needs no IAM-policy permission on the service.
+#
+# Runs as nectar-deployer@. Default pool, default machine: the free tier.
+substitutions:
+  _SERVICE: buildnectar-staging
+  _REGION: us-central1
+  _IMAGE: us-central1-docker.pkg.dev/nectar-edge/cloud-run-source-deploy/buildnectar-staging
+  _RUNTIME_SA: nectar-runtime@nectar-edge.iam.gserviceaccount.com
+options:
+  logging: CLOUD_LOGGING_ONLY
+steps:
+  # Same doc-page generation as website/cloudbuild.yaml
+  - id: docs
+    name: pandoc/core:latest
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        apk add --no-cache python3
+        python3 scripts/build_docs_html.py
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_IMAGE}:${COMMIT_SHA}", "-f", "website/Dockerfile", "website/"]
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_IMAGE}:${COMMIT_SHA}"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ["run", "deploy", "${_SERVICE}", "--image", "${_IMAGE}:${COMMIT_SHA}",
+           "--region", "${_REGION}", "--service-account", "${_RUNTIME_SA}", "--quiet"]
+  - id: health
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        url=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format='value(status.url)')
+        for i in 1 2 3 4 5 6; do
+          curl -sf -o /dev/null "$$url/" && echo "✓ $$url" && exit 0
+          sleep 5
+        done
+        echo "✗ ${_SERVICE} did not answer / after deploy"; exit 1

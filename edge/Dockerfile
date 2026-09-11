@@ -1,17 +1,24 @@
 # Nectar Edge Runtime — SSR server powered by wasmtime
-# Deploys to GCP Cloud Run across 29 regions
+# Deploys to GCP Cloud Run across the regions in edge/regions.txt
+#
+# Build context: the repo root, plus `.honeycomb/` — a checkout of the private
+# HibiscusConsulting/honeycomb repo. compiler/Cargo.toml depends on it as
+# `path = "../../honeycomb"`, which from /build/compiler is /honeycomb.
+# Cloud Build (infra/cloudbuild/edge.yaml) clones it there; edge/deploy.sh
+# copies it from ../honeycomb. `.honeycomb/` is gitignored.
 
 # ── Build stage ──────────────────────────────────────────────────────
 FROM rust:1.91-slim AS builder
 
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
+COPY .honeycomb/ /honeycomb/
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY compiler/ compiler/
 COPY runtime/ runtime/
 
-RUN cargo build --release --manifest-path compiler/Cargo.toml
+RUN cargo build --release --locked --manifest-path compiler/Cargo.toml
 
 # ── Runtime stage ────────────────────────────────────────────────────
 FROM debian:trixie-slim

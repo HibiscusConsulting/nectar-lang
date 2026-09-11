@@ -1,0 +1,115 @@
+# Nectar edge runtime: build the image once, roll that one digest to every
+# region of the `nectar-edge` Cloud Run service.
+#
+#   trigger nectar-edge-on-main   push to `main` touching the runtime (see
+#                                 setup-nectar.sh for the file filter) → waits
+#                                 for Blake's approval in Cloud Build before a
+#                                 single step runs
+#
+# Tests are deliberately not run here — `cargo test` runs free on the
+# developer's machine before the push. Cloud Build only does what needs
+# Google: build, push, deploy, and check each region answers.
+#
+# Rollout: the first region in edge/regions.txt is the canary. It is deployed
+# and health-checked first; if it fails, no other region is touched. The rest
+# then roll in parallel, every one pinned to the same image digest (not a
+# tag), and each is checked for that digest and a 200 from /_health. Any
+# failed region fails the build and is named in the log.
+#
+# Runs as nectar-deployer@ (run.developer, artifactregistry.writer on the
+# nectar-runtime repo, logWriter, actAs nectar-runtime@, read on the
+# honeycomb-deploy-key secret). Default pool, default machine: the free tier.
+substitutions:
+  _IMAGE: us-central1-docker.pkg.dev/nectar-edge/nectar-runtime/edge
+  _SERVICE: nectar-edge
+  _RUNTIME_SA: nectar-runtime@nectar-edge.iam.gserviceaccount.com
+  # Branch, tag or full commit SHA of HibiscusConsulting/honeycomb to build
+  # against (compiler/Cargo.toml has it as an unpinned path dependency).
+  _HONEYCOMB_REF: main
+  # Space-separated override of edge/regions.txt, e.g. "us-central1 us-east1".
+  # Empty = every region in the file.
+  _REGIONS: ""
+options:
+  logging: CLOUD_LOGGING_ONLY
+# A release build of the compiler (wasmtime, tokio, axum) on the default
+# e2-standard-2 machine; the default 10-minute timeout is too short.
+timeout: 3600s
+availableSecrets:
+  secretManager:
+    - versionName: projects/$PROJECT_ID/secrets/honeycomb-deploy-key/versions/latest
+      env: HONEYCOMB_DEPLOY_KEY
+steps:
+  - id: honeycomb
+    name: gcr.io/cloud-builders/git
+    entrypoint: bash
+    secretEnv: [HONEYCOMB_DEPLOY_KEY]
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        # The key lives only in this step's /tmp, never in /workspace (which
+        # is the Docker build context).
+        k=$$(mktemp -d)
+        printf '%s\n' "$$HONEYCOMB_DEPLOY_KEY" > "$$k/key" && chmod 600 "$$k/key"
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$$k/known_hosts"
+        export GIT_SSH_COMMAND="ssh -i $$k/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$$k/known_hosts -o StrictHostKeyChecking=yes"
+        rm -rf .honeycomb && git init -q .honeycomb
+        git -C .honeycomb fetch -q --depth 1 git@github.com:HibiscusConsulting/honeycomb.git "${_HONEYCOMB_REF}"
+        git -C .honeycomb checkout -q FETCH_HEAD
+        git -C .honeycomb rev-parse HEAD > honeycomb.rev
+        rm -rf .honeycomb/.git "$$k"
+        echo "honeycomb ${_HONEYCOMB_REF} = $$(cat honeycomb.rev)"
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        docker build -f edge/Dockerfile -t "${_IMAGE}:${COMMIT_SHA}" \
+          --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
+          --label "dev.buildnectar.honeycomb-revision=$$(cat honeycomb.rev)" .
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_IMAGE}:${COMMIT_SHA}"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -uo pipefail
+        digest=$$(gcloud artifacts docker images describe "${_IMAGE}:${COMMIT_SHA}" --format='value(image_summary.digest)')
+        [ -n "$$digest" ] || { echo "✗ no digest for ${_IMAGE}:${COMMIT_SHA}"; exit 1; }
+        export IMAGE="${_IMAGE}@$$digest"
+        regions="${_REGIONS}"
+        [ -n "$$regions" ] || regions=$$(grep -v '^#' edge/regions.txt | xargs)
+        echo "image   $$IMAGE"
+        echo "regions $$regions"
+
+        # --image keeps every env var (NECTAR_REGION), limit and IAM binding
+        # already on each regional service; --service-account moves the
+        # runtime identity off the default compute account.
+        roll() {
+          r=$$1
+          if ! gcloud run deploy ${_SERVICE} --image "$$IMAGE" --region "$$r" \
+                 --service-account ${_RUNTIME_SA} --quiet > "/workspace/deploy-$$r.log" 2>&1; then
+            echo "✗ $$r: deploy failed"; tail -n 3 "/workspace/deploy-$$r.log"; return 1
+          fi
+          got=$$(gcloud run services describe ${_SERVICE} --region "$$r" --format='value(spec.template.spec.containers[0].image)')
+          [ "$$got" = "$$IMAGE" ] || { echo "✗ $$r: runs $$got"; return 1; }
+          url=$$(gcloud run services describe ${_SERVICE} --region "$$r" --format='value(status.url)')
+          for i in 1 2 3 4 5 6; do
+            curl -sf "$$url/_health" > /dev/null && { echo "✓ $$r"; return 0; }
+            sleep 5
+          done
+          echo "✗ $$r: no answer from $$url/_health"; return 1
+        }
+        export -f roll
+
+        set -- $$regions
+        canary=$$1; shift
+        roll "$$canary" || { echo "✗ canary $$canary failed — no other region touched"; exit 1; }
+        [ $$# -eq 0 ] && exit 0
+        printf '%s\n' "$$@" | xargs -P 8 -I{} bash -c 'roll {}' \
+          || { echo "✗ one or more regions failed (see above) — they keep their previous revision"; exit 1; }
+        echo "✓ $$IMAGE is live in every region"

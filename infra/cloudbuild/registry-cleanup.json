@@ -1,0 +1,30 @@
+[
+  {
+    "name": "keep-in-use-digests-2026-09-11",
+    "action": {"type": "Keep"},
+    "condition": {
+      "tagState": "any",
+      "versionNamePrefixes": [
+        "sha256:040edbd08e47c942999d8ffe04e4c8697ba48701494039f7a1a6a165a5ae5ef8",
+        "sha256:49f582d8a3c42f5a039424cece518e79f3aaa26bf8ad0d19f7c8f0ffe4e4b97f",
+        "sha256:a77e4559c23ccfc00c50854aa7ada8d30b3b6b49d4bf9896b9e795dcf4cffe3c",
+        "sha256:3fd3cf7ebc2cea16b6065331d9baf70da1a795ae76278e34a52ec29556b666a8"
+      ]
+    }
+  },
+  {
+    "name": "keep-latest-tag",
+    "action": {"type": "Keep"},
+    "condition": {"tagState": "tagged", "tagPrefixes": ["latest"]}
+  },
+  {
+    "name": "keep-10-newest-per-package",
+    "action": {"type": "Keep"},
+    "mostRecentVersions": {"keepCount": 10}
+  },
+  {
+    "name": "delete-older-than-30-days",
+    "action": {"type": "Delete"},
+    "condition": {"tagState": "any", "olderThan": "2592000s"}
+  }
+]
