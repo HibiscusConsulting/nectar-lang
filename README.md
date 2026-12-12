@@ -27,30 +27,32 @@ component Counter(initial: i32) {
 
 ## Install
 
-### From source (Rust toolchain required)
-
 ```bash
-cargo install nectar-lang
+curl -fsSL https://raw.githubusercontent.com/HibiscusConsulting/nectar-lang/main/install.sh | sh
 ```
 
-### Homebrew (macOS/Linux)
+One binary, no Rust toolchain, no Node. macOS (Apple silicon and Intel) and Linux. On Windows, download the `.zip` from the [Releases page](https://github.com/HibiscusConsulting/nectar-lang/releases).
+
+Or build from source with a Rust toolchain: `cargo install nectar-lang`.
+
+## Quick start
 
 ```bash
-brew install hibiscus-consulting/tap/nectar
+nectar new my-app
+cd my-app
+nectar dev
 ```
 
-### Binary download
-
-Pre-built binaries for macOS, Linux, and Windows are available on the [Releases page](https://github.com/HibiscusConsulting/nectar-lang/releases).
+Open `http://127.0.0.1:3000`. Edit `src/app.nectar` and save: the app rebuilds and the page reloads.
 
 ## Usage
 
 ```bash
-# Compile to WebAssembly
-nectar build app.nectar --emit-wasm
+# Dev server: builds the app, serves it, rebuilds on save
+nectar dev
 
-# Start dev server with hot reload
-nectar dev --src . --port 3000
+# Build a deployable folder: app.wasm, index.html and core.js
+nectar build src/app.nectar --emit-wasm --seo -o build/app.wasm
 
 # Format, lint, test
 nectar fmt app.nectar
@@ -61,27 +63,27 @@ nectar test app.nectar
 nectar check app.nectar
 ```
 
-### Use in your app
+The build output is three static files: `app.wasm`, `index.html`, and `core.js` (the browser syscall layer, ~12 KB gzip). No bundler, no node_modules, no build pipeline.
 
-`nectar build` outputs `app.wasm` and bundles `core.js` (~10 KB gzip). Include both in your HTML:
+## Use it inside an existing React app
 
-```html
-<!DOCTYPE html>
-<html>
-<head>
-    <script type="module">
-        import { instantiate } from './core.js';
-        const app = await instantiate('./app.wasm');
-        app.exports.main();
-    </script>
-</head>
-<body>
-    <div id="app"></div>
-</body>
-</html>
+You don't have to rewrite anything. One Nectar component can run inside a page your React app already owns:
+
+```tsx
+import { instantiate, mount } from './nectar/core.js';
+
+const app = instantiate('/nectar/app.wasm');
+
+export function NectarScreen({ component }: { component: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    app.then(instance => ref.current && mount(instance, component, ref.current));
+  }, [component]);
+  return <div ref={ref} />;
+}
 ```
 
-That's it. No bundler, no node_modules, no build pipeline.
+See [Add one Nectar screen to a React app](docs/react.md) for the full walkthrough and the current limits.
 
 ## Deploy
 
@@ -168,7 +170,7 @@ See [Providers](docs/providers.md) for the integration model and how to add a ne
   |- Codegen -> WAT
   '- Binary emit -> .wasm
        |
-  Browser loads .wasm + single JS syscall file (~10 KB gzip)
+  Browser loads .wasm + single JS syscall file (~12 KB gzip)
        |
   mount() -> innerHTML from WASM-built string (1 call)
   flush() -> batched DOM ops from command buffer (1 call/frame)
@@ -180,7 +182,7 @@ Initial renders use `innerHTML` from a WASM-built HTML string. Updates write opc
 
 | | React | Nectar |
 |---|---|---|
-| Runtime (gzip) | ~42 KB | ~10 KB |
+| Runtime (gzip) | ~42 KB | ~12 KB |
 | Re-render (1K items) | ~4 ms (VDOM diff) | ~0.3 ms (signal) |
 | GC pauses | Yes | None (WASM linear memory) |
 | Update complexity | O(n) tree walk | O(1) per binding |
@@ -228,6 +230,7 @@ See [Render Modes](docs/render-modes.md) for details.
 | Doc | Contents |
 |---|---|
 | [Getting Started](docs/getting-started.md) | Install, first app, dev server |
+| [Nectar in a React app](docs/react.md) | Mount one Nectar screen inside an existing React app |
 | [Language Reference](docs/language-reference.md) | Full syntax, types, ownership, components, stores, keywords |
 | [Architecture](docs/architecture.md) | Compiler pipeline, runtime, WASM bridge |
 | [Providers](docs/providers.md) | Provider model, built-in providers, adding a new provider |

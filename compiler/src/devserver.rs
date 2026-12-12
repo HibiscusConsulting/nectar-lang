@@ -295,6 +295,11 @@ impl DevServer {
     /// This blocks the current thread. It spawns a file-watcher thread that
     /// polls for changes and triggers recompilation + hot-reload notifications.
     pub fn start(&self, port: u16) -> io::Result<()> {
+        // Build once up front so the first page load has something to show.
+        if let Err(e) = crate::dev_build(&self.source_dir, &self.build_dir) {
+            eprintln!("nectar dev: build error: {}", e);
+        }
+
         let addr = format!("127.0.0.1:{}", port);
         let listener = TcpListener::bind(&addr)?;
         println!("nectar dev: serving on http://{}", addr);
@@ -471,74 +476,15 @@ impl DevServer {
                 println!("  -> {}", path.display());
             }
 
-            // Recompile each changed file.
-            let mut any_error = false;
-            for path in &changed {
-                match Self::compile_file(path, &build_dir) {
-                    Ok(output_name) => {
-                        println!("nectar dev: compiled -> {}", output_name);
-                    }
-                    Err(e) => {
-                        eprintln!("nectar dev: compile error: {}", e);
-                        any_error = true;
-                    }
-                }
-            }
-
-            if !any_error {
-                // Notify all WebSocket clients to reload.
-                Self::notify_clients(&ws_clients, &changed);
+            // Rebuild the app from its entry file; modules it pulls in come along.
+            match crate::dev_build(&source_dir, &build_dir) {
+                Ok(()) => Self::notify_clients(&ws_clients, &changed),
+                Err(e) => eprintln!("nectar dev: build error: {}", e),
             }
         }
     }
 
-    /// Compile a single `.nectar` file to `.wasm` in the build directory.
-    fn compile_file(source_path: &Path, build_dir: &Path) -> Result<String, String> {
-        let source = fs::read_to_string(source_path)
-            .map_err(|e| format!("Failed to read {}: {}", source_path.display(), e))?;
-
-        let mut lexer = crate::lexer::Lexer::new(&source);
-        let tokens = lexer
-            .tokenize()
-            .map_err(|e| format!("Lexer error: {}", e))?;
-
-        let mut parser = crate::parser::Parser::new(tokens);
-        let (program, errors) = parser.parse_program_recovering();
-        if !errors.is_empty() {
-            return Err(format!(
-                "{} parse error(s) in {}",
-                errors.len(),
-                source_path.display()
-            ));
-        }
-
-        // Type check (skip borrow check for speed in dev mode).
-        if let Err(errors) = crate::type_checker::infer_program(&program) {
-            return Err(format!(
-                "{} type error(s) in {}",
-                errors.len(),
-                source_path.display()
-            ));
-        }
-
-        // Generate WAT.
-        let mut codegen = crate::codegen::WasmCodegen::new();
-        let wat = codegen.generate(&program);
-
-        let stem = source_path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let output_name = format!("{}.wat", stem);
-        let output_path = build_dir.join(&output_name);
-
-        fs::create_dir_all(build_dir).map_err(|e| format!("Failed to create build dir: {}", e))?;
-        fs::write(&output_path, &wat)
-            .map_err(|e| format!("Failed to write {}: {}", output_path.display(), e))?;
-
-        Ok(output_name)
-    }
-
+    /// Tell every connected page that a new build is ready.
     fn notify_clients(ws_clients: &Arc<Mutex<Vec<TcpStream>>>, changed: &[PathBuf]) {
         let paths: Vec<String> = changed
             .iter()

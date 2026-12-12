@@ -76,7 +76,7 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          Compress-Archive -Path "nectar-lang/target/${{ matrix.target }}/release/nectar.exe" -DestinationPath "nectar-${{ env:GITHUB_REF_NAME }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path "nectar-lang/target/${{ matrix.target }}/release/nectar.exe" -DestinationPath "nectar-${{ github.ref_name }}-${{ matrix.target }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -96,6 +96,9 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Checksums
+        run: cd artifacts && sha256sum nectar-* > SHA256SUMS
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

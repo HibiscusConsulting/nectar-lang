@@ -1470,6 +1470,7 @@ dependencies = [
  "toml 0.8.23",
  "tower-http",
  "wasmtime",
+ "wat",
 ]
 
 [[package]]
