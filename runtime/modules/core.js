@@ -33,7 +33,7 @@ const OP_SET_PROPERTY   = 16;
 
 // ── Runtime object pool ──────────────────────────────────────────────────────
 const NectarRuntime = {
-  __elements: [null],   // index 0 = null sentinel
+  __elements: [null, null],   // 0 = null sentinel, 1 = "default root" placeholder; real ids start at 2
   __objects: [null],     // WebSocket, Worker, XHR, IDB, Observer, etc.
   __callbacks: [],
   __memory: null,
@@ -1052,6 +1052,12 @@ export async function instantiate(wasmUrl, extraImports = {}) {
   return instance;
 }
 
+// ── Embedding: mount one component into a host element ───────────────────────
+// For pages owned by something else (a React, Vue or server-rendered app).
+export function mount(instance, component, element) {
+  instance.exports[component + '_mount'](R.__registerElement(element));
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  HYDRATION — thin bootstrap, WASM controls event delegation + state restore
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1070,4 +1076,4 @@ export function hydrate(wasmInstance, rootElement) {
 // reconnection (timer.setTimeout). Only reloadModule needs JS — WebAssembly
 // cannot compile/instantiate itself.
 
-if (typeof module !== "undefined") module.exports = { name, runtime, wasmImports, NectarRuntime, instantiate, hydrate };
+if (typeof module !== "undefined") module.exports = { name, runtime, wasmImports, NectarRuntime, instantiate, mount, hydrate };

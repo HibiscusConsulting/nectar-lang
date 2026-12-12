@@ -14,14 +14,14 @@ fi
 echo "Releasing Nectar v${VERSION}..."
 
 # Update Cargo.toml version
-sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" Cargo.toml
-rm -f Cargo.toml.bak
+sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" compiler/Cargo.toml
+rm -f compiler/Cargo.toml.bak
 
 # Update lock file
 cargo check
 
 # Commit and tag
-git add Cargo.toml Cargo.lock
+git add compiler/Cargo.toml Cargo.lock
 git commit -m "Release v${VERSION}"
 git tag -a "v${VERSION}" -m "Release v${VERSION}"
 

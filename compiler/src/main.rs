@@ -81,7 +81,6 @@ use crate::parser::Parser;
 use crate::registry::RegistryClient;
 use crate::resolver::Resolver;
 use crate::ssr::SsrCodegen;
-use crate::wasm_binary::WasmBinaryEmitter;
 use clap::{Parser as ClapParser, Subcommand};
 use std::fs;
 use std::io::Read as _;
@@ -144,6 +143,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Create a new project directory with a starter app, ready for `nectar dev`
+    New {
+        /// Project name (also the directory created)
+        name: String,
+    },
     /// Initialize a new Nectar project (creates Nectar.toml)
     Init {
         /// Project name (defaults to current directory name)
@@ -308,6 +312,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     match cli.command {
+        Some(Commands::New { name }) => cmd_new(&name),
         Some(Commands::Init { name }) => cmd_init(name),
         Some(Commands::Add {
             package,
@@ -404,6 +409,12 @@ fn main() -> anyhow::Result<()> {
                 // TODO: integrate cloudflared/ngrok tunnel for public URL
                 eprintln!("[info] --tunnel flag is a placeholder; tunnel support coming soon");
             }
+            // A project made by `nectar new` keeps its sources in src/.
+            let src = if src == std::path::Path::new(".") && PathBuf::from("src").is_dir() {
+                PathBuf::from("src")
+            } else {
+                src
+            };
             let server = devserver::DevServer::new(src, build_dir);
             server
                 .start(port)
@@ -902,6 +913,148 @@ fn cmd_init(name: Option<String>) -> anyhow::Result<()> {
     let content = package::default_manifest(&project_name);
     fs::write(manifest_path, &content)?;
     println!("created Nectar.toml for `{}`", project_name);
+    Ok(())
+}
+
+/// The app `nectar new` starts every project with.
+const STARTER_APP: &str = r##"// Edit this file and save: the page reloads by itself.
+
+component App() {
+    let mut count: i32 = 0;
+
+    fn increment(&mut self) {
+        self.count = self.count + 1;
+    }
+
+    fn reset(&mut self) {
+        self.count = 0;
+    }
+
+    style {
+        .page {
+            font-family: "system-ui, sans-serif";
+            max-width: "480px";
+            margin: "80px auto";
+            padding: "0 24px";
+            text-align: "center";
+        }
+        .count {
+            font-size: "64px";
+            font-weight: "700";
+            margin: "24px 0";
+        }
+        .button {
+            font-size: "16px";
+            padding: "10px 20px";
+            margin: "0 6px";
+            border-radius: "8px";
+            border: "1px solid #d4d4d8";
+            background-color: "#ffffff";
+            cursor: "pointer";
+        }
+    }
+
+    render {
+        <div class="page">
+            <h1>"Hello from Nectar"</h1>
+            <div class="count">{self.count}</div>
+            <button class="button" on:click={self.increment}>"Add one"</button>
+            <button class="button" on:click={self.reset}>"Reset"</button>
+        </div>
+    }
+}
+"##;
+
+/// A project name becomes a directory name, so it must be one plain path segment.
+fn is_valid_project_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Write a starter project into `dir`: manifest, starter app, and ignore file.
+fn scaffold_project(dir: &std::path::Path, name: &str) -> anyhow::Result<()> {
+    if !is_valid_project_name(name) {
+        anyhow::bail!(
+            "`{}` is not a valid project name: use letters, digits, `-` and `_`",
+            name
+        );
+    }
+    if dir.exists() {
+        anyhow::bail!("{} already exists", dir.display());
+    }
+    fs::create_dir_all(dir.join("src"))?;
+    fs::write(dir.join("Nectar.toml"), package::default_manifest(name))?;
+    fs::write(dir.join("src").join("app.nectar"), STARTER_APP)?;
+    fs::write(dir.join(".gitignore"), "build/\n")?;
+    Ok(())
+}
+
+/// `nectar new <name>` — create a project directory with a starter app.
+fn cmd_new(name: &str) -> anyhow::Result<()> {
+    scaffold_project(std::path::Path::new(name), name)?;
+    println!("created {}/", name);
+    println!();
+    println!("  cd {}", name);
+    println!("  nectar dev");
+    Ok(())
+}
+
+/// Pick the file `nectar dev` builds: app.nectar, then main.nectar, then the
+/// only `.nectar` file in the directory.
+pub(crate) fn find_dev_entry(src: &std::path::Path) -> Option<PathBuf> {
+    for candidate in ["app.nectar", "main.nectar"] {
+        let path = src.join(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut found: Vec<PathBuf> = fs::read_dir(src)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "nectar"))
+        .collect();
+    if found.len() == 1 { found.pop() } else { None }
+}
+
+/// Build everything the dev server serves into `build_dir`: app.wasm, the
+/// HTML shell with live reload, and core.js.
+pub(crate) fn dev_build(src: &std::path::Path, build_dir: &std::path::Path) -> anyhow::Result<()> {
+    let entry = find_dev_entry(src).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no entry file in {}: expected app.nectar or main.nectar",
+            src.display()
+        )
+    })?;
+    fs::create_dir_all(build_dir)?;
+    compile(
+        &entry,
+        Some(build_dir.join("app.wasm")),
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        0,
+        false,
+        "browser",
+        None,
+        false,
+    )?;
+
+    let source = fs::read_to_string(&entry)?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| anyhow::anyhow!("Lexer error: {}", e))?;
+    let (program, _) = Parser::new(tokens).parse_program_recovering();
+    let app_name = entry.file_stem().unwrap_or_default().to_string_lossy();
+    let page_meta = extract_page_meta(&program.items);
+    let html = generate_dom_shell(&app_name, page_meta.as_ref(), &program, "app.wasm", true);
+    fs::write(build_dir.join("index.html"), html)?;
+    write_core_js(build_dir)?;
     Ok(())
 }
 
@@ -1633,12 +1786,29 @@ fn json_escape(s: &str) -> String {
 
 /// Generate a DOM-mode HTML shell that loads core.js + app.wasm with full SEO meta.
 fn generate_dom_html(app_name: &str, meta: Option<&PageMeta>, program: &ast::Program) -> String {
+    generate_dom_shell(app_name, meta, program, "app.wasm", false)
+}
+
+/// The DOM-mode HTML shell. `wasm_file` is the module it loads; `dev` adds the
+/// one-line live-reload bridge to the dev server's WebSocket.
+fn generate_dom_shell(
+    app_name: &str,
+    meta: Option<&PageMeta>,
+    program: &ast::Program,
+    wasm_file: &str,
+    dev: bool,
+) -> String {
     let meta_tags = meta
         .map(|m| generate_meta_html(m))
         .unwrap_or_else(|| format!("<title>{}</title>\n", app_name));
 
     // Find the mount function to call — look for page, router, or component
     let mount_fn = find_mount_function(program);
+    let reload = if dev {
+        "new WebSocket(`ws://${location.host}/__reload`).onmessage = () => location.reload();\n"
+    } else {
+        ""
+    };
 
     format!(
         r#"<!DOCTYPE html>
@@ -1652,17 +1822,19 @@ fn generate_dom_html(app_name: &str, meta: Option<&PageMeta>, program: &ast::Pro
 <div id="app"></div>
 <script type="module">
 import {{ instantiate, wasmImports }} from './core.js';
-const instance = await instantiate('./app.wasm');
+const instance = await instantiate('./{wasm_file}');
 const rootId = wasmImports.dom.getRoot();
 const mount = instance.exports['{mount_fn}'] || instance.exports.SiteRouter_init;
 if (mount) {{
   try {{ mount(rootId); }} catch(e) {{ try {{ mount(); }} catch(e2) {{}} }}
 }}
-</script>
+{reload}</script>
 </body>
 </html>"#,
         meta_tags = meta_tags,
-        mount_fn = mount_fn
+        mount_fn = mount_fn,
+        wasm_file = wasm_file,
+        reload = reload
     )
 }
 
@@ -1894,37 +2066,10 @@ rustflags = ["-C", "target-feature=+simd128", "-C", "link-args=-z stack-size=655
             ));
         }
 
-        // Write WAT and convert to WASM
-        let dom_wat_path = dom_dir.join("app.wat");
         let dom_wasm_path = dom_dir.join("app.wasm");
-        fs::write(&dom_wat_path, &wat)?;
+        fs::write(&dom_wasm_path, assemble_wat(&wat)?)?;
 
-        let wat2wasm_result = std::process::Command::new("wat2wasm")
-            .arg(&dom_wat_path)
-            .arg("-o")
-            .arg(&dom_wasm_path)
-            .output();
-
-        match wat2wasm_result {
-            Ok(r) if r.status.success() => {
-                let _ = fs::remove_file(&dom_wat_path);
-            }
-            _ => {
-                // Fallback: use built-in binary emitter
-                let _ = fs::remove_file(&dom_wat_path);
-                let mut emitter = WasmBinaryEmitter::new();
-                let bytes = emitter.emit(&program);
-                fs::write(&dom_wasm_path, &bytes)?;
-            }
-        }
-
-        // Copy core.js runtime — search multiple locations
-        let core_js_path = find_core_js().ok_or_else(|| {
-            anyhow::anyhow!(
-                "core.js not found — expected at runtime/modules/core.js relative to repo root"
-            )
-        })?;
-        fs::copy(&core_js_path, dom_dir.join("core.js"))?;
+        write_core_js(&dom_dir)?;
 
         // Generate DOM index.html with full SEO meta
         let dom_html = generate_dom_html(&app_name, page_meta.as_ref(), &program);
@@ -1935,7 +2080,9 @@ rustflags = ["-C", "target-feature=+simd128", "-C", "link-args=-z stack-size=655
         // /robots.txt, never /dom/robots.txt.
         let routes = collect_sitemap_routes(&program);
         let origin = site_origin(&program);
-        let sitemap_url = origin.as_ref().map(|o| format!("{}/sitemap.xml", o.trim_end_matches('/')));
+        let sitemap_url = origin
+            .as_ref()
+            .map(|o| format!("{}/sitemap.xml", o.trim_end_matches('/')));
         fs::write(
             out_dir.join("robots.txt"),
             generate_robots_txt(sitemap_url.as_deref()),
@@ -1986,26 +2133,23 @@ fn find_honeycomb_wasm() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-/// Find core.js runtime file — search relative to compiler binary, CWD, and common locations.
-fn find_core_js() -> Option<PathBuf> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_default();
-    let candidates = [
-        exe_dir.join("../../../runtime/modules/core.js"),
-        PathBuf::from("runtime/modules/core.js"),
-        PathBuf::from("../runtime/modules/core.js"),
-        PathBuf::from("examples/core.js"),
-    ];
-    for c in &candidates {
-        if let Ok(p) = fs::canonicalize(c) {
-            if p.exists() {
-                return Some(p);
-            }
-        }
-    }
-    None
+/// Assemble WAT text into a `.wasm` binary in-process, so a build needs no
+/// external tool on the machine.
+fn assemble_wat(wat_text: &str) -> anyhow::Result<Vec<u8>> {
+    wat::parse_str(wat_text).map_err(|e| anyhow::anyhow!("wasm assembly failed: {}", e))
+}
+
+/// The runtime syscall file, embedded so an installed binary needs no repo
+/// checkout to produce a runnable app.
+const CORE_JS: &str = include_str!("../../runtime/modules/core.js");
+
+/// Type declarations for core.js, so a TypeScript host can import it.
+const CORE_DTS: &str = include_str!("../../runtime/modules/core.d.ts");
+
+/// Write the embedded core.js runtime, and its type declarations, into `dir`.
+fn write_core_js(dir: &std::path::Path) -> std::io::Result<()> {
+    fs::write(dir.join("core.js"), CORE_JS)?;
+    fs::write(dir.join("core.d.ts"), CORE_DTS)
 }
 
 fn generate_canvas_html(app_name: &str, meta: Option<&PageMeta>) -> String {
@@ -2642,6 +2786,17 @@ fn compile(
     let source = fs::read_to_string(input)
         .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", input.display(), e))?;
 
+    // Where the browser module lands; the --seo shell is written beside it.
+    let dom_artifact = output
+        .clone()
+        .unwrap_or_else(|| input.with_extension(if emit_wasm { "wasm" } else { "wat" }));
+    // An explicit output path may name a folder that doesn't exist yet.
+    if let Some(parent) = output.as_ref().and_then(|o| o.parent()) {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
     // Lex
     let mut lexer = Lexer::new(&source);
     let tokens = lexer
@@ -2861,52 +3016,17 @@ fn compile(
 
         let output_path = output.unwrap_or_else(|| input.with_extension("wasm"));
 
-        // Write WAT to a temp file and convert with wat2wasm
-        let wat_path = output_path.with_extension("wat");
-        fs::write(&wat_path, &wat)?;
-
-        let result = std::process::Command::new("wat2wasm")
-            .arg(&wat_path)
-            .arg("-o")
-            .arg(&output_path)
-            .output();
-
-        match result {
-            Ok(output_result) if output_result.status.success() => {
-                let wasm_size = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
-                let wasm_kb = wasm_size as f64 / 1024.0;
-                let gzip_kb = wasm_kb * 0.4;
-                println!(
-                    "nectar: compiled {} -> {} {:.1} KB (est. ~{:.1} KB gzip)",
-                    input.display(),
-                    output_path.display(),
-                    wasm_kb,
-                    gzip_kb
-                );
-            }
-            Ok(output_result) => {
-                let stderr = String::from_utf8_lossy(&output_result.stderr);
-                // Clean up temp file on error
-                let _ = fs::remove_file(&wat_path);
-                return Err(anyhow::anyhow!("{}", stderr.trim()));
-            }
-            Err(_) => {
-                // wat2wasm not available — fall back to built-in binary emitter
-                let _ = fs::remove_file(&wat_path);
-                let mut emitter = WasmBinaryEmitter::new();
-                let bytes = emitter.emit(&program);
-                fs::write(&output_path, &bytes)?;
-                let wasm_kb = bytes.len() as f64 / 1024.0;
-                let gzip_kb = wasm_kb * 0.4;
-                println!(
-                    "nectar: compiled {} -> {} {:.1} KB (est. ~{:.1} KB gzip)",
-                    input.display(),
-                    output_path.display(),
-                    wasm_kb,
-                    gzip_kb
-                );
-            }
-        }
+        let bytes = assemble_wat(&wat)?;
+        fs::write(&output_path, &bytes)?;
+        let wasm_kb = bytes.len() as f64 / 1024.0;
+        let gzip_kb = wasm_kb * 0.4;
+        println!(
+            "nectar: compiled {} -> {} {:.1} KB (est. ~{:.1} KB gzip)",
+            input.display(),
+            output_path.display(),
+            wasm_kb,
+            gzip_kb
+        );
         // Write source map if any mappings were recorded
         if !codegen.source_map.mappings.is_empty() {
             let map_path = output_path.with_extension("wasm.map");
@@ -2967,33 +3087,27 @@ fn compile(
     if seo {
         let page_meta = extract_page_meta(&program.items);
         let app_name = input.file_stem().unwrap_or_default().to_string_lossy();
-
-        // Determine output directory (same dir as the WASM/WAT output)
-        let out_dir = if emit_wasm {
-            input
-                .with_extension("wasm")
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
-        } else {
-            input
-                .with_extension("wat")
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
+        let artifact_dir = match dom_artifact.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
         };
+        let artifact_name = dom_artifact
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
 
-        let html = generate_dom_html(&app_name, page_meta.as_ref(), &program);
-        fs::write(out_dir.join("index.html"), &html)?;
+        let html = generate_dom_shell(
+            &app_name,
+            page_meta.as_ref(),
+            &program,
+            &artifact_name,
+            false,
+        );
+        fs::write(artifact_dir.join("index.html"), &html)?;
         println!("nectar: SEO index.html generated with meta tags + JSON-LD");
-
-        // Copy core.js if found
-        if let Some(core_path) = find_core_js() {
-            fs::copy(&core_path, out_dir.join("core.js"))?;
-            println!("nectar: copied core.js runtime");
-        } else {
-            eprintln!("warning: core.js not found — index.html will need it at runtime");
-        }
+        write_core_js(&artifact_dir)?;
+        println!("nectar: wrote core.js runtime");
     }
 
     Ok(())
@@ -4141,9 +4255,9 @@ fn check(c: Color) -> i32 {
         let program = router_program(&[
             ("/", false),
             ("/about", false),
-            ("/user/:id", false),   // pattern, not a URL
-            ("/admin/*", false),    // wildcard
-            ("/dashboard", true),   // guarded — crawler cannot reach it
+            ("/user/:id", false), // pattern, not a URL
+            ("/admin/*", false),  // wildcard
+            ("/dashboard", true), // guarded — crawler cannot reach it
         ]);
         let routes = collect_sitemap_routes(&program);
         assert_eq!(routes, vec!["/".to_string(), "/about".to_string()]);
@@ -4166,30 +4280,32 @@ fn check(c: Color) -> i32 {
     fn test_site_origin_requires_absolute_canonical() {
         // Relative canonical -> no origin -> caller must skip the sitemap.
         let mut program = crate::ast::Program { items: vec![] };
-        program.items.push(crate::ast::Item::Page(crate::ast::PageDef {
-            name: "Home".to_string(),
-            props: vec![],
-            meta: Some(crate::ast::MetaDef {
-                title: None,
-                description: None,
-                canonical: Some(crate::ast::Expr::StringLit("/".to_string())),
-                og_image: None,
-                structured_data: vec![],
-                extra: vec![],
+        program
+            .items
+            .push(crate::ast::Item::Page(crate::ast::PageDef {
+                name: "Home".to_string(),
+                props: vec![],
+                meta: Some(crate::ast::MetaDef {
+                    title: None,
+                    description: None,
+                    canonical: Some(crate::ast::Expr::StringLit("/".to_string())),
+                    og_image: None,
+                    structured_data: vec![],
+                    extra: vec![],
+                    span: test_span(),
+                }),
+                state: vec![],
+                methods: vec![],
+                styles: vec![],
+                render: crate::ast::RenderBlock {
+                    body: crate::ast::TemplateNode::Fragment(vec![]),
+                    span: test_span(),
+                },
+                permissions: None,
+                gestures: vec![],
+                is_pub: false,
                 span: test_span(),
-            }),
-            state: vec![],
-            methods: vec![],
-            styles: vec![],
-            render: crate::ast::RenderBlock {
-                body: crate::ast::TemplateNode::Fragment(vec![]),
-                span: test_span(),
-            },
-            permissions: None,
-            gestures: vec![],
-            is_pub: false,
-            span: test_span(),
-        }));
+            }));
         assert_eq!(site_origin(&program), None);
     }
 
@@ -4355,5 +4471,229 @@ fn check(c: Color) -> i32 {
         assert_eq!(json_escape("say \"hi\""), "say \\\"hi\\\"");
         assert_eq!(json_escape("line\nnew"), "line\\nnew");
         assert_eq!(json_escape("tab\there"), "tab\\there");
+    }
+
+    // -----------------------------------------------------------------------
+    // Embedded runtime, in-process assembly, HTML shell
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_assemble_wat_valid_module() {
+        let bytes =
+            assemble_wat("(module (func (export \"f\") (result i32) i32.const 1))").unwrap();
+        assert_eq!(&bytes[..4], b"\0asm");
+    }
+
+    #[test]
+    fn test_assemble_wat_invalid_reports_error() {
+        let err = assemble_wat("(module (func").unwrap_err();
+        assert!(err.to_string().contains("wasm assembly failed"));
+    }
+
+    #[test]
+    fn test_write_core_js_writes_embedded_runtime() {
+        let dir = TempDir::new().unwrap();
+        write_core_js(dir.path()).unwrap();
+        let written = fs::read_to_string(dir.path().join("core.js")).unwrap();
+        assert_eq!(written, CORE_JS);
+        assert!(written.contains("export async function instantiate"));
+        assert!(written.contains("export function mount"));
+        let types = fs::read_to_string(dir.path().join("core.d.ts")).unwrap();
+        assert_eq!(types, CORE_DTS);
+        assert!(types.contains("export function mount("));
+        assert!(types.contains("export function instantiate("));
+    }
+
+    #[test]
+    fn test_generate_dom_shell_dev_adds_reload_and_wasm_name() {
+        let empty_prog = crate::ast::Program { items: vec![] };
+        let html = generate_dom_shell("myapp", None, &empty_prog, "shop.wasm", true);
+        assert!(html.contains("instantiate('./shop.wasm')"));
+        assert!(html.contains("/__reload"));
+        assert!(html.contains("location.reload()"));
+    }
+
+    #[test]
+    fn test_generate_dom_shell_production_has_no_reload() {
+        let empty_prog = crate::ast::Program { items: vec![] };
+        let html = generate_dom_shell("myapp", None, &empty_prog, "app.wasm", false);
+        assert!(html.contains("instantiate('./app.wasm')"));
+        assert!(!html.contains("WebSocket"));
+    }
+
+    #[test]
+    fn test_seo_build_names_the_real_wasm_file_and_writes_runtime() {
+        let dir = TempDir::new().unwrap();
+        let input = dir.path().join("shop.nectar");
+        fs::write(&input, STARTER_APP).unwrap();
+        compile(
+            &input, None, false, false, true, false, false, false, 0, false, "browser", None, true,
+        )
+        .unwrap();
+        let html = fs::read_to_string(dir.path().join("index.html")).unwrap();
+        assert!(html.contains("instantiate('./shop.wasm')"));
+        assert!(html.contains("App_mount"));
+        assert!(dir.path().join("core.js").exists());
+        let wasm = fs::read(dir.path().join("shop.wasm")).unwrap();
+        assert_eq!(&wasm[..4], b"\0asm");
+    }
+
+    #[test]
+    fn test_build_creates_missing_output_directory() {
+        let dir = TempDir::new().unwrap();
+        let input = dir.path().join("app.nectar");
+        fs::write(&input, STARTER_APP).unwrap();
+        let out = dir.path().join("public").join("nectar").join("app.wasm");
+        compile(
+            &input,
+            Some(out.clone()),
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            0,
+            false,
+            "browser",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(out.exists());
+        assert!(out.with_file_name("core.js").exists());
+        assert!(out.with_file_name("index.html").exists());
+    }
+
+    // -----------------------------------------------------------------------
+    // nectar new
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_cli_new_subcommand_parses_name() {
+        let cli = Cli::try_parse_from(["nectar", "new", "my-app"]).unwrap();
+        match cli.command {
+            Some(Commands::New { name }) => assert_eq!(name, "my-app"),
+            other => panic!("expected New, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_cli_new_requires_name() {
+        assert!(Cli::try_parse_from(["nectar", "new"]).is_err());
+    }
+
+    #[test]
+    fn test_is_valid_project_name() {
+        assert!(is_valid_project_name("my-app"));
+        assert!(is_valid_project_name("app_2"));
+        assert!(!is_valid_project_name(""));
+        assert!(!is_valid_project_name("-flag"));
+        assert!(!is_valid_project_name("a/b"));
+        assert!(!is_valid_project_name(".."));
+        assert!(!is_valid_project_name("my app"));
+    }
+
+    #[test]
+    fn test_scaffold_project_creates_files() {
+        let dir = TempDir::new().unwrap();
+        let project = dir.path().join("my-app");
+        scaffold_project(&project, "my-app").unwrap();
+        let manifest = fs::read_to_string(project.join("Nectar.toml")).unwrap();
+        assert!(manifest.contains("name = \"my-app\""));
+        assert_eq!(
+            fs::read_to_string(project.join("src/app.nectar")).unwrap(),
+            STARTER_APP
+        );
+        assert_eq!(
+            fs::read_to_string(project.join(".gitignore")).unwrap(),
+            "build/\n"
+        );
+    }
+
+    #[test]
+    fn test_scaffold_project_refuses_existing_directory() {
+        let dir = TempDir::new().unwrap();
+        let err = scaffold_project(dir.path(), "taken").unwrap_err();
+        assert!(err.to_string().contains("already exists"));
+    }
+
+    #[test]
+    fn test_scaffold_project_rejects_invalid_name() {
+        let dir = TempDir::new().unwrap();
+        let err = scaffold_project(&dir.path().join("x"), "../x").unwrap_err();
+        assert!(err.to_string().contains("not a valid project name"));
+        assert!(!dir.path().join("x").exists());
+    }
+
+    // -----------------------------------------------------------------------
+    // nectar dev build
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_find_dev_entry_prefers_app_then_main() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("main.nectar"), "").unwrap();
+        fs::write(dir.path().join("other.nectar"), "").unwrap();
+        assert_eq!(
+            find_dev_entry(dir.path()),
+            Some(dir.path().join("main.nectar"))
+        );
+        fs::write(dir.path().join("app.nectar"), "").unwrap();
+        assert_eq!(
+            find_dev_entry(dir.path()),
+            Some(dir.path().join("app.nectar"))
+        );
+    }
+
+    #[test]
+    fn test_find_dev_entry_single_file() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("shop.nectar"), "").unwrap();
+        fs::write(dir.path().join("notes.txt"), "").unwrap();
+        assert_eq!(
+            find_dev_entry(dir.path()),
+            Some(dir.path().join("shop.nectar"))
+        );
+    }
+
+    #[test]
+    fn test_find_dev_entry_ambiguous_or_missing() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(find_dev_entry(dir.path()), None);
+        fs::write(dir.path().join("a.nectar"), "").unwrap();
+        fs::write(dir.path().join("b.nectar"), "").unwrap();
+        assert_eq!(find_dev_entry(dir.path()), None);
+        assert_eq!(find_dev_entry(&dir.path().join("nope")), None);
+    }
+
+    #[test]
+    fn test_dev_build_of_scaffolded_project_is_servable() {
+        let dir = TempDir::new().unwrap();
+        let project = dir.path().join("my-app");
+        scaffold_project(&project, "my-app").unwrap();
+        let build = project.join("build");
+        dev_build(&project.join("src"), &build).unwrap();
+        let wasm = fs::read(build.join("app.wasm")).unwrap();
+        assert_eq!(&wasm[..4], b"\0asm");
+        assert!(wasm.len() > 1024, "a real module, not a stub");
+        let html = fs::read_to_string(build.join("index.html")).unwrap();
+        assert!(html.contains("App_mount"));
+        assert!(html.contains("/__reload"));
+        assert!(build.join("core.js").exists());
+    }
+
+    #[test]
+    fn test_dev_build_without_entry_file_errors() {
+        let dir = TempDir::new().unwrap();
+        let err = dev_build(dir.path(), &dir.path().join("build")).unwrap_err();
+        assert!(err.to_string().contains("no entry file"));
+    }
+
+    #[test]
+    fn test_dev_build_reports_compile_errors() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("app.nectar"), "component Broken( {").unwrap();
+        assert!(dev_build(dir.path(), &dir.path().join("build")).is_err());
     }
 }

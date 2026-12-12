@@ -180,7 +180,7 @@ The test: if your function takes inputs and returns outputs without touching a b
 3. **No logic in JavaScript.** No `if` statements, loops, string ops, or conditionals in `.js` files. WASM does all computation.
 4. **DOM updates go through the command buffer.** Initial render: `mount()` with `innerHTML`. Updates: WASM writes opcodes into a command buffer in linear memory. A single `flush()` call per animation frame executes them all. One JS call per frame.
 5. **No Node.js tooling.** Everything is the single `nectar` Rust binary. No npm, no package.json, no webpack, no bundler.
-6. **No new .js files.** Ever. The only permitted JS files are `core.js` (runtime syscalls) and service worker infrastructure (SW spec requires JS).
+6. **No new .js files.** Ever. The only permitted JS files are `core.js` (runtime syscalls) and service worker infrastructure (SW spec requires JS). `core.d.ts`, the type declarations for `core.js`, is permitted: it holds signatures only, no logic, and nothing from it reaches the browser. A host app (React, Vue, server-rendered) is one more thing Nectar bridges to: the bridge stays a few lines with no logic, and data crosses it as flat memory reads and typed setters, never JSON.
 7. **Prefer WASM-internal over JS bridges.** Signals, feature flags, validation, caching, gesture math, permissions, routing logic, form validation, animation math, state management — all WASM-internal. Zero JS.
 8. **`__readOpts` over JSON.** No JSON.parse or JSON.stringify anywhere in the codebase. Use flat memory reads for structured data across the boundary.
 9. **Typed setters over serialization.** For complex browser APIs (fetch, etc.), WASM calls individual setters (setMethod, setBody, addHeader) rather than serializing an options object.

@@ -4,7 +4,7 @@
 
 set -e
 
-REPO="BlakeBurnette/nectar-lang"
+REPO="HibiscusConsulting/nectar-lang"
 INSTALL_DIR="${NECTAR_INSTALL_DIR:-$HOME/.nectar/bin}"
 
 # Detect OS and architecture
@@ -15,7 +15,9 @@ detect_platform() {
     case "$OS" in
         Linux)  OS="unknown-linux-gnu" ;;
         Darwin) OS="apple-darwin" ;;
-        MINGW*|MSYS*|CYGWIN*) OS="pc-windows-msvc" ;;
+        MINGW*|MSYS*|CYGWIN*)
+            echo "On Windows, download the .zip from https://github.com/${REPO}/releases/latest"
+            exit 1 ;;
         *) echo "Error: unsupported OS: $OS"; exit 1 ;;
     esac
 
@@ -62,6 +64,20 @@ main() {
     echo "Downloading..."
     curl -fsSL "$URL" -o "$TMPDIR/$ARCHIVE"
 
+    # Verify against the release's checksum file when a sha256 tool is present
+    if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+    elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+    else SHA=""; fi
+    if [ -n "$SHA" ] && curl -fsSL "https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS" -o "$TMPDIR/SHA256SUMS"; then
+        EXPECTED=$(grep " ${ARCHIVE}\$" "$TMPDIR/SHA256SUMS" | cut -d' ' -f1)
+        ACTUAL=$($SHA "$TMPDIR/$ARCHIVE" | cut -d' ' -f1)
+        if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "Error: checksum mismatch for ${ARCHIVE}"
+            exit 1
+        fi
+        echo "Checksum verified."
+    fi
+
     echo "Extracting..."
     tar xzf "$TMPDIR/$ARCHIVE" -C "$INSTALL_DIR"
     chmod +x "$INSTALL_DIR/nectar"
@@ -90,7 +106,7 @@ main() {
 
     echo ""
     echo "Get started:"
-    echo "  nectar init my-app"
+    echo "  nectar new my-app"
     echo "  cd my-app"
     echo "  nectar dev"
     echo ""

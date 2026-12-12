@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "nectar-lang"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1470,6 +1470,7 @@ dependencies = [
  "toml 0.8.23",
  "tower-http",
  "wasmtime",
+ "wat",
 ]
 
 [[package]]

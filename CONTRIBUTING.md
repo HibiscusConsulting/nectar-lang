@@ -195,7 +195,7 @@ None of the above?
 
 If you are an AI generating or modifying Nectar code:
 
-1. **NEVER create new `.js` files.** The answer is always Rust/WASM.
+1. **NEVER create new `.js` files.** The answer is always Rust/WASM. The one companion file is `runtime/modules/core.d.ts`, the type declarations for `core.js`: signatures only, no logic, nothing shipped to the browser. Embedding in a host app (React, Vue, server-rendered) follows the same rule as any browser API: a bridge of a few lines with no logic, with data crossing as flat memory reads and typed setters, never JSON.
 2. **NEVER add logic to `core.js`.** Syscalls only. 1-3 lines per function.
 3. **NEVER use `npm`, `node`, `package.json`, or any Node.js tooling.**
 4. **NEVER create "thin JS bridges" or "JS helpers".** If you think you need one, you're wrong. Do it in WASM.

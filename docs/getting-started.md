@@ -4,39 +4,13 @@ This guide walks you through installing Nectar, writing your first program, and 
 
 ---
 
-## Prerequisites
-
-Nectar's compiler is written in Rust. You need:
-
-- **Rust toolchain** (1.70 or later) -- install from [rustup.rs](https://rustup.rs)
-- **A modern web browser** -- for viewing compiled output (Chrome, Firefox, Safari, or Edge)
-
-Verify your Rust installation:
-
-```sh
-rustc --version
-cargo --version
-```
-
----
-
 ## Installation
 
-### Build from Source
-
-Clone the Nectar repository and build the compiler:
-
 ```sh
-git clone https://github.com/HibiscusConsulting/nectar-lang.git
-cd nectar-lang
-cargo build --release
+curl -fsSL https://raw.githubusercontent.com/HibiscusConsulting/nectar-lang/main/install.sh | sh
 ```
 
-The compiled binary is at `target/release/nectar`. Add it to your PATH:
-
-```sh
-export PATH="$PWD/target/release:$PATH"
-```
+This downloads one prebuilt binary for macOS or Linux. You don't need Rust, Node, or any other toolchain. On Windows, download the `.zip` from the [Releases page](https://github.com/HibiscusConsulting/nectar-lang/releases).
 
 Verify the installation:
 
@@ -44,11 +18,43 @@ Verify the installation:
 nectar --version
 ```
 
+To build from source instead, install Rust from [rustup.rs](https://rustup.rs) and run `cargo install nectar-lang`.
+
 ---
 
-## Your First Nectar Program
+## Your First Nectar App
 
-Create a file called `hello.nectar`:
+```sh
+nectar new my-app
+cd my-app
+nectar dev
+```
+
+Open `http://127.0.0.1:3000`. You'll see a working counter.
+
+`nectar new` created three things:
+
+- **`src/app.nectar`** -- your app
+- **`Nectar.toml`** -- the project manifest
+- **`.gitignore`** -- ignores the `build/` folder
+
+`nectar dev` builds `src/app.nectar` into `build/` and serves it. The folder holds everything the browser needs:
+
+1. **`app.wasm`** -- the compiled WebAssembly module
+2. **`core.js`** -- the Nectar runtime, written out by the compiler
+3. **`index.html`** -- the page that loads both and mounts your component
+
+Edit `src/app.nectar` and save. The app rebuilds and the page reloads. A compile error is printed in the terminal and the last good build stays up.
+
+### Building for deployment
+
+```sh
+nectar build src/app.nectar --emit-wasm --seo -o build/app.wasm
+```
+
+This writes the same three files without the live-reload line. Serve the `build/` folder from any static host.
+
+### A component with a prop
 
 ```nectar
 component Hello(name: String) {
@@ -62,70 +68,6 @@ component Hello(name: String) {
 ```
 
 This defines a `Hello` component that takes a `name` prop and renders it inside a `<p>` tag.
-
-### Compiling
-
-Compile to WebAssembly Text Format (WAT):
-
-```sh
-nectar build hello.nectar
-```
-
-This produces `hello.wat`. To compile directly to binary WebAssembly:
-
-```sh
-nectar build hello.nectar --emit-wasm
-```
-
-This produces `hello.wasm`.
-
-### Running in the Browser
-
-You need three files in the same directory to run your component:
-
-1. **`hello.wasm`** — the compiled WebAssembly module
-2. **`core.js`** — the Nectar runtime (copied from the repo)
-3. **`index.html`** — the entry point that loads and runs your component
-
-**Step 1: Copy the runtime**
-
-The Nectar runtime lives in the repository. Copy it to your working directory:
-
-```sh
-cp nectar-lang/runtime/modules/core.js .
-```
-
-(If you installed Nectar via package manager, the path will vary; check your installation directory.)
-
-**Step 2: Create index.html**
-
-```html
-<!DOCTYPE html>
-<html>
-<head><title>My Nectar App</title></head>
-<body>
-  <div id="app"></div>
-  <script type="module">
-    import { instantiate } from './core.js';
-    instantiate('hello.wasm').then(inst => inst.exports.main());
-  </script>
-</body>
-</html>
-```
-
-**Step 3: Use the built-in dev server**
-
-```sh
-nectar dev --src . --port 3000
-```
-
-Open `http://localhost:3000` to see your component.
-
-The dev server will find your `index.html`, which imports `core.js`, which loads `hello.wasm`. All three files must be in the directory you run `nectar dev` from.
-
-**Alternative: Manual static server**
-
-If you prefer a different static server (Python, Node, etc.), make sure all three files (`hello.wasm`, `core.js`, `index.html`) are in the served directory.
 
 ---
 
